@@ -50,7 +50,7 @@ The shared files are symlinked into `~/.claude` (or `$CLAUDE_CONFIG_DIR`), so `g
 
 Some files are yours rather than shared. Install copies each from its `*.example` the first time and never overwrites it after:
 
-- `CLAUDE.md` — chooses what Claude loads, as `@` imports. Remove `@commands.md` to take the standards without the commands.
+- `CLAUDE.md` — chooses what Claude loads, as `@` imports.
 - `personal.md` — how you like to work with Claude. The example is the author's; make it yours.
 - `tools.local.md` — tools on your machine only: private repositories, service accounts.
 - `settings.json` — Claude Code settings: model, editor mode, permissions.

@@ -50,6 +50,12 @@ case_existing_per_user_files_are_kept_and_named() {
   expect has_text "$home/.claude/CLAUDE.md" mine && expect grep -q 'CLAUDE.example.md' <<<"$out"
 }
 
+case_every_import_of_a_fresh_claude_md_resolves() {
+  install >/dev/null
+  local import
+  while read -r import; do expect test -f "$home/.claude/${import#@}" || return 1; done < <(grep '^@' "$home/.claude/CLAUDE.md")
+}
+
 case_second_run_changes_nothing() {
   install >/dev/null; rm -rf "$home/.claude.moved"
   local out; out=$(install)

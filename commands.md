@@ -17,6 +17,10 @@ Shared rules for the commands in this set (/discuss, /plan, /task, /refactor, /c
 
 - Keep an eye out for opportunities to refactor - areas of code duplication, long hard to read functions, or architecture that's difficult to understand and modify.  Report back with suggestions on how to improve this, particularly if it would make the core item of conversation, or the OBJECTIVE of a task, easier to achieve.
 
+### Domain language
+
+- When I express confusion about the language and terminology you are using that's a sign that our domain concepts need clarification.  I will work with you to clarify our language.  When we both come to agreement, you should then include in your proposals an update to the documentation, comments, DOMAIN.md, plans, and any other relevant documents so that your point of reference is updated and we don't have to rehash the confusion in future conversations.
+
 ### Plan documents
 
 Every plan document carries a status line directly under its H1 title:

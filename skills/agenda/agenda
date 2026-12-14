@@ -7,8 +7,9 @@
 # it depends on, and items of Context, Agreed and Open Questions.
 # The stack lives beside the project's memory, in
 # ~/.claude/projects/<project>/agendas/<n>-<slug>.md; the highest n is the
-# current agenda. A write goes to a copy, which must lint before it replaces
-# the agenda. AGENDA_TODAY is the date a new agenda is created on (today).
+# current agenda. Writes come as a batch of edits on stdin, one per line; the
+# batch is applied to a copy, which must lint before it replaces the agenda.
+# AGENDA_TODAY is the date a new agenda is created on (today).
 set -euo pipefail
 shopt -s extglob
 
@@ -20,12 +21,16 @@ rg() { command rg --no-config --color never "$@"; }
 
 STATUSES='open|will plan|planned|dropped|will implement|implemented'
 
-# A topic's section heading, by the name a write gives it; nothing for a name that isn't a section.
-# (case lookups rather than associative arrays, so the script runs on bash 3.2, the bash macOS ships.)
-heading() { case $1 in context) echo 'Context' ;; agreed) echo 'Agreed' ;; questions) echo 'Open Questions' ;; esac; }
-
-# The prefix of the topic line a write replaces, by the name the write gives it.
-field() { case $1 in status) echo 'Status: ' ;; critical) echo 'Critical path: ' ;; depends) echo 'Depends on: ' ;; esac; }
+# A topic's sections, by the letter that names them in an item's address: 1.c3 is topic 1's third Context item.
+# Every awk program that knows sections loads them from here.
+SECTIONS='c=Context|a=Agreed|q=Open Questions'
+AWK_SECTIONS='
+  function load_sections(   parts, n, i) {
+    n = split(ENVIRON["SECTIONS"], parts, "|")
+    for (i = 1; i <= n; i++) { order[i] = substr(parts[i], 1, 1); heading[order[i]] = substr(parts[i], 3); letter[heading[order[i]]] = order[i] }
+    return n
+  }'
+export SECTIONS STATUSES
 
 # Each status, marked with its color; a topic on the critical path, checked.
 MARKS='s/\| (open) \|/| 🟡 \1 |/; s/\| (will plan|will implement) \|/| 🔵 \1 |/; s/\| (planned|implemented) \|/| 🟢 \1 |/; s/\| (dropped) \|/| 🔴 \1 |/; s/\| yes \|/| ✓ |/; s/\| no \|/|  |/'
@@ -42,6 +47,10 @@ project() {
 AGENDAS=$HOME/.claude/projects/$(sed 's/[^A-Za-z0-9]/-/g' <<<"$(project)")/agendas
 
 fail() { echo "$*" >&2; exit 1; }
+
+# Scratch space for a write, beside the agendas so the result moves into place; gone when agenda exits.
+WORK=
+work() { [[ -z $WORK ]] || return 0; mkdir -p "$AGENDAS"; WORK=$(mktemp -d "$AGENDAS/.edit.XXXXXX"); trap 'rm -rf "$WORK"' EXIT; }
 
 # The agendas in the stack, newest first.
 stack() { ls "$AGENDAS" 2>/dev/null | { rg '^\d+-.+\.md$' || true; } | sort -rn | sed "s|^|$AGENDAS/|"; }
@@ -69,45 +78,60 @@ table() { local found; found=$(rows "$@") || return 1; printf '| # | ! | Status 
 # Each topic with open questions: its number and title, then its questions.
 questions() { rg -U -P -N '^## (\d+)\. (.+)\n(?:(?!## ).*\n)*?### Open Questions\n((?:- .*\n)+)' -r $'\n**$1. $2**\n$3' "$1"; }
 
-open_questions() {
-  local f; f=$(need_current)
-  printf '### Open questions\n'
-  questions "$f" || printf '\nNone.\n'
+# Numbers each item by its address within its topic (c1, a2, q3), as edits name it; items with no
+# section heading above them, as in the open questions, are in the section given.
+numbered() {
+  awk -v section="${1-}" "$AWK_SECTIONS"'
+    BEGIN { load_sections() }
+    /^## |^\*\*/ { delete count }
+    /^### / { section = letter[substr($0, 5)] }
+    /^- / && section != "" { $0 = "- " section (++count[section]) " " substr($0, 3) }
+    { print }'
 }
 
-# The goal, the critical path and the index; then the open questions, except
-# in a terminal, where a person reads the index at a glance.
+# The goal, the critical path and the index; then the open questions, except in a terminal, where a
+# person reads the index at a glance. Any problem keeping the agenda from parsing comes first, and fails it.
 show() {
-  local f; f=$(need_current)
+  local f parses=0; f=$(need_current)
+  lint "$f" || parses=1
   printf '## %s\n\n**Goal:** %s\n\n**Critical Path:** %s\n\n' "$(title "$f")" "$(goal "$f")" "$(critical_path "$f")"
   table "$f" "$STATUSES" || echo 'No topics yet.'
-  [[ -n $TERMINAL_WIDTH ]] || { echo; open_questions; }
+  [[ -n $TERMINAL_WIDTH ]] || { printf '\n### Open questions\n'; questions "$f" | numbered q || printf '\nNone.\n'; }
+  return $parses
 }
 
-topic() { local f; f=$(need_current); rg -U -P -N "(?s)^## $1\. .*?(?=^## |\z)" "$f" || fail "No topic $1."; }
+# Topic n, from its heading to its last line.
+topic() { local f; f=$(need_current); rg -U -P -N "(?s)^## $1\. .*?(?=\n\n## |\n*\z)" "$f" || fail "No topic $1."; }
 
+# A topic's heading and one of its sections, by its letter; the whole topic when none is given.
+only_section() {
+  [[ -n $1 ]] || { cat; return; }
+  awk -v want="$1" "$AWK_SECTIONS"'
+    BEGIN { load_sections() }
+    NR == 1 { print; print ""; next }
+    /^### / { on = letter[substr($0, 5)] == want }
+    on && NF'
+}
+
+# Topics by number, their items numbered; with a section letter last, only that section of each.
+topics() {
+  local section='' n first=1
+  [[ ${!#} == [caq] ]] && { section=${!#}; set -- "${@:1:$#-1}"; }
+  for n; do [[ $n == +([0-9]) ]] || usage '<n>...'; done
+  for n; do
+    ((first)) || echo
+    first=0
+    topic "$n" | numbered | only_section "$section"
+  done
+}
+
+# Every agenda in the stack, newest first, with its open count, critical path, summary and file.
 list() {
   local f
-  stack | while read -r f; do
-    printf -- '- **%s. %s** (%s open; critical path %s): %s\n' "$(number "$f")" "$(title "$f")" "$(open_count "$f")" "$(critical_path "$f")" "$(summary_of "$f")"
-  done
-}
-
-# Where each agenda in the stack lives, newest first, with how many topics it has.
-meta() {
-  local f n
   [[ -n $(current) ]] || { echo "No agendas in $AGENDAS."; return; }
   stack | while read -r f; do
-    n=$(rg -c '^## \d+\. ' "$f" || echo 0)
-    printf '%s (%s topic%s)\n' "$f" "$n" "$( ((n == 1)) || echo s)"
+    printf -- '- **%s. %s** (%s open; critical path %s): %s `%s`\n' "$(number "$f")" "$(title "$f")" "$(open_count "$f")" "$(critical_path "$f")" "$(summary_of "$f")" "$f"
   done
-}
-
-delete() {
-  local deleted; deleted=$(topic "$1" | head -1 | sed 's/^## //')
-  TOPIC=$1 write delete_topic
-  echo "Deleted topic $deleted."
-  echo; show
 }
 
 # Closes the current agenda once no topic is left open, will plan or will
@@ -115,7 +139,7 @@ delete() {
 close() {
   local f; f=$(need_current)
   if table "$f" 'open|will plan|will implement'; then
-    fail 'These topics are open, will plan or will implement, so the agenda stays open. Use force-close to override this warning.'
+    fail 'These topics are open, will plan or will implement, so the agenda stays open. Use close force to override this warning.'
   fi
   force_close
 }
@@ -145,174 +169,215 @@ lint() {
   [[ -z $found ]] || { echo "$found" >&2; return 1; }
 }
 
-# Writes an edit of the current agenda: the edit reads the agenda and prints
-# the new one, which lands only when it lints.
-write() {
-  local f copy; f=$(need_current); copy=$(mktemp "$AGENDAS/.edit.XXXXXX")
-  "$@" <"$f" >"$copy" || { rm "$copy"; fail 'Nothing to edit there.'; }
-  lint "$copy" || { rm "$copy"; fail 'The edit would break the agenda, so nothing was written.'; }
-  mv "$copy" "$f"
-}
+# Applies a batch of edits (the second file) to an agenda (the first), printing the agenda the batch
+# makes, and what it changed to the file SUMMARY names. Every topic and item number in the batch names
+# the agenda as it was before the batch, so no edit renumbers what another names; topics added by the
+# batch take the numbers after the last. A line that can't be applied fails the batch, naming the line.
+apply_edits() {
+  awk "$AWK_SECTIONS"'
+    BEGIN { sections = load_sections(); statuses = "|" ENVIRON["STATUSES"] "|" }
 
-# Edits one topic, as awk reads it from the environment (OP, TOPIC, PREFIX, HEADING, K, TEXT):
-#   line    replace its line starting with PREFIX by TEXT
-#   add     add item TEXT at the end of its HEADING section
-#   set     replace item K of its HEADING section by TEXT
-#   remove  remove item K of its HEADING section
-# It fails when there's nothing to edit.
-edit_topic() {
-  awk '
-    BEGIN { op = ENVIRON["OP"]; topic = ENVIRON["TOPIC"] + 0; prefix = ENVIRON["PREFIX"]; heading = ENVIRON["HEADING"]; k = ENVIRON["K"] + 0; text = ENVIRON["TEXT"] }
-    # Blank lines in the edited section wait, so an added item lands after its last item.
-    function release() { for (; blanks; blanks--) print "" }
-    function leave() { if (here && op == "add") { print "- " text; done = 1 }; release(); here = 0 }
-    /^## [0-9]+\. / { leave(); current = $2 + 0 }
-    /^### / { leave(); here = current == topic && substr($0, 5) == heading; item = 0 }
-    here && /^$/ { blanks++; next }
-    here && /^- / { release(); if (++item == k && op != "add") { done = 1; if (op == "set") print "- " text; next } }
-    op == "line" && current == topic && index($0, prefix) == 1 { print text; done = 1; next }
-    { release(); print }
-    END { leave(); exit done ? 0 : 1 }
-  '
-}
-
-# Deletes topic TOPIC, as awk reads it from the environment: the topics after it
-# move up one number, and every Depends on list drops it and follows the move.
-delete_topic() {
-  awk '
-    BEGIN { topic = ENVIRON["TOPIC"] + 0 }
-    # Blank lines wait, so those before the deleted topic stay with the topic after it, or go when it was the last.
-    function release() { for (; blanks; blanks--) print "" }
-    function renumber(n) { return n > topic ? n - 1 : n }
-    /^## [0-9]+\. / {
-      n = $2 + 0
-      if (n == topic) { skipping = 1; done = 1; next }
-      skipping = 0; release()
-      sub(/^## [0-9]+\./, "## " renumber(n) "."); print; next
+    function fail(message) { print "Line " FNR " (" $0 "): " message > "/dev/stderr"; failed = 1; exit 1 }
+    # The text after the first n words of the edit, spaced as written.
+    function rest(n,   text, i) { text = $0; for (i = 0; i < n; i++) if (!sub(/^[^ ]* +/, "", text)) return ""; return text }
+    function needed(text) { if (text == "") fail("it needs text."); return text }
+    function topic_exists(n) { n += 0; if (n < 1 || n > topics) fail("there is no topic " n "."); return n + 0 }
+    function live_topic(n) { topic_exists(n); if (n in deleted) fail("line " deleted[n] " deletes topic " n "."); edited[n + 0] = FNR; return n + 0 }
+    function item(address,   dot) {
+      dot = index(address, "."); it_topic = topic_exists(substr(address, 1, dot - 1)); it_section = substr(address, dot + 1, 1); it_k = substr(address, dot + 2) + 0
+      if (it_k < 1 || it_k > count[it_topic, it_section] + 0) fail("topic " it_topic " has no " it_section it_k ".")
+      if ((it_topic, it_section, it_k) in item_edit) fail(address " is already edited on line " item_edit[it_topic, it_section, it_k] ".")
+      item_edit[it_topic, it_section, it_k] = FNR
     }
-    skipping { next }
-    /^$/ { blanks++; next }
-    /^Depends on: / {
-      release()
-      count = split(substr($0, 13), deps, / *, */); kept = ""
-      for (i = 1; i <= count; i++) {
-        if (deps[i] ~ /^[0-9]+$/ && deps[i] + 0 == topic) continue
-        kept = kept (kept == "" ? "" : ",") (deps[i] ~ /^[0-9]+$/ ? renumber(deps[i] + 0) : deps[i])
+    function append(n, section, text) { appended[n, section, ++appended_count[n, section]] = text }
+    function depends_list(value,   parts, n, i, list) {
+      if (value == "none") return ""
+      n = split(value, parts, /[ ,]+/)
+      for (i = 1; i <= n; i++) { if (parts[i] !~ /^[0-9]+$/) fail("a topic depends on topic numbers, or none."); topic_exists(parts[i]); list = list (list == "" ? "" : ",") parts[i] }
+      return list
+    }
+
+    # The agenda, as it was before the batch.
+    FNR == NR && FNR == 1 { title = substr($0, 3); next }
+    FNR == NR && FNR <= 5 { header[FNR] = $0; next }
+    FNR == NR && /^## [0-9]+\. / { topic = ++topics; topic_title[topic] = substr($0, index($0, ". ") + 2); section = ""; next }
+    FNR == NR && !topics { if (NF) preamble = preamble $0 "\n"; next }
+    FNR == NR && /^Status: / { status[topic] = substr($0, 9); next }
+    FNR == NR && /^Critical path: / { critical[topic] = substr($0, 16); next }
+    FNR == NR && /^Depends on: / { depends[topic] = substr($0, 13); next }
+    FNR == NR && /^### / { section = letter[substr($0, 5)]; next }
+    FNR == NR && /^- / { text[topic, section, ++count[topic, section]] = substr($0, 3); next }
+    FNR == NR { next }
+
+    # The batch: one edit a line.
+    !NF { next }
+    { edits++ }
+    $1 == "title" { title = needed(rest(1)); header_changed["title"] = 1; next }
+    $1 == "goal" { header[4] = "Goal: " needed(rest(1)); header_changed["goal"] = 1; next }
+    $1 == "summary" { header[5] = needed(rest(1)); header_changed["summary"] = 1; next }
+    $1 == "+" { topic = ++topics; added[topic] = 1; edited[topic] = FNR; topic_title[topic] = needed(rest(1)); status[topic] = "open"; critical[topic] = "no"; depends[topic] = "none"; next }
+    $1 ~ /^[0-9]+(,[0-9]+)*$/ {
+      n = split($1, targets, ",")
+      if ($2 == "status") { value = rest(2); if (value == "" || index(statuses, "|" value "|") == 0) fail("a status is one of " ENVIRON["STATUSES"] ".") }
+      else if ($2 == "critical") { value = rest(2); if (value != "yes" && value != "no") fail("critical is yes or no.") }
+      else if ($2 == "depends") value = depends_list(rest(2))
+      else if ($2 == "title") { if (n > 1) fail("one topic takes a title."); value = needed(rest(2)) }
+      else if ($2 == "delete") { if (NF > 2) fail("delete takes no text.") }
+      else fail("a topic edit is status, critical, depends, title or delete.")
+      for (i = 1; i <= n; i++) {
+        t = $2 == "delete" ? topic_exists(targets[i]) : live_topic(targets[i])
+        if ($2 == "status") status[t] = value
+        else if ($2 == "critical") critical[t] = value
+        else if ($2 == "depends") { depends[t] = value; depends_set[t] = 1 }
+        else if ($2 == "title") topic_title[t] = value
+        else if (t in edited) fail("line " edited[t] " edits topic " t ", which this deletes.")
+        else deleted[t] = FNR
       }
-      print "Depends on: " (kept == "" ? "none" : kept); next
+      next
     }
-    { release(); print }
-    END { if (!skipping) release(); exit done ? 0 : 1 }
-  '
+    $1 ~ /^[0-9]+\.[caq]$/ && $2 == "+" { append(live_topic(substr($1, 1, index($1, ".") - 1)), substr($1, length($1)), needed(rest(2))); next }
+    $1 ~ /^[0-9]+\.[caq][0-9]+$/ && $2 == "=" { item($1); live_topic(it_topic); replaced[it_topic, it_section, it_k] = needed(rest(2)); next }
+    $1 ~ /^[0-9]+\.[caq][0-9]+$/ && $2 == "-" && NF == 2 { item($1); live_topic(it_topic); removed[it_topic, it_section, it_k] = 1; next }
+    $1 ~ /^[0-9]+\.[caq][0-9]+$/ && $2 == ">" {
+      if ($3 !~ /^[0-9]+\.[caq]$/) fail("an item moves to a topic and section, such as 2.a.")
+      item($1); moved_from[it_topic] = 1; removed[it_topic, it_section, it_k] = 1
+      append(live_topic(substr($3, 1, index($3, ".") - 1)), substr($3, length($3)), rest(3) == "" ? text[it_topic, it_section, it_k] : rest(3))
+      next
+    }
+    { fail("not an edit; see agenda help.") }
+
+    # The agenda the batch makes: the topics left, numbered 1 to n, their Depends on lists following.
+    function final_depends(t,   parts, n, i, list) {
+      if (!depends_set[t] && !any_deleted) return depends[t]
+      n = split(depends[t], parts, /[ ,]+/)
+      for (i = 1; i <= n; i++) if (parts[i] ~ /^[0-9]+$/ && !(parts[i] in deleted)) list = list (list == "" ? "" : ", ") final[parts[i]]
+      return list == "" ? "none" : list
+    }
+    # The final numbers of the topics a set names, and how many there are.
+    function numbers(names,   t, list) { listed = 0; for (t = 1; t <= topics; t++) if (t in names && !(t in deleted)) { listed++; list = list (list == "" ? "" : ", ") final[t] }; return list }
+    function say(sentence) { said = said (said == "" ? "" : " ") sentence }
+    function report(label, list, n) { if (n) say(label " topic" (n == 1 ? "" : "s") " " list ".") }
+    # Numbers the topics left 1 to n.
+    function renumber(   t) { for (t = 1; t <= topics; t++) if (t in deleted) { any_deleted = 1; gone++ } else final[t] = t - gone }
+    function render(   t, s, section, k) {
+      print "# " title; for (k = 2; k <= 5; k++) print header[k]
+      if (preamble != "") printf "\n%s", preamble
+      for (t = 1; t <= topics; t++) {
+        if (t in deleted) continue
+        printf "\n## %d. %s\n\nStatus: %s\nCritical path: %s\nDepends on: %s\n", final[t], topic_title[t], status[t], critical[t], final_depends(t)
+        for (s = 1; s <= sections; s++) {
+          section = order[s]; printf "\n### %s\n", heading[section]
+          for (k = 1; k <= count[t, section]; k++) if (!removed[t, section, k]) print "- " ((t, section, k) in replaced ? replaced[t, section, k] : text[t, section, k])
+          for (k = 1; k <= appended_count[t, section]; k++) print "- " appended[t, section, k]
+        }
+      }
+    }
+    # One line of what the batch did, by the topics'"'"' final numbers, to the file SUMMARY names.
+    function summarize(   t, i, list, gone_listed, deleted_list, fields, changed_header) {
+      for (t in moved_from) edited[t] = 1
+      for (t in added) delete edited[t]
+      say("Wrote " edits " edit" (edits == 1 ? "" : "s") ".")
+      for (t = 1; t <= topics; t++) if (t in deleted) { gone_listed++; deleted_list = deleted_list (deleted_list == "" ? "" : ", ") t " (" topic_title[t] ")" }
+      if (gone_listed) say("Deleted topic" (gone_listed == 1 ? "" : "s") " " deleted_list "; the topics after moved up.")
+      list = numbers(edited); report("Changed", list, listed)
+      list = numbers(added); report("Added", list, listed)
+      split("title goal summary", fields, " ")
+      for (i = 1; i <= 3; i++) if (fields[i] in header_changed) changed_header = changed_header (changed_header == "" ? "" : ", ") fields[i]
+      if (changed_header != "") say("Changed the agenda'"'"'s " changed_header ".")
+      print said > ENVIRON["SUMMARY"]
+    }
+    END {
+      if (failed) exit 1
+      if (!edits) { print "No edits given." > "/dev/stderr"; exit 1 }
+      renumber(); render(); summarize()
+    }' "$1" "$2"
 }
 
-add_topic() { cat; printf '\n## %d. %s\n\nStatus: open\nCritical path: %s\nDepends on: none\n\n### Context\n\n### Agreed\n\n### Open Questions\n' "$1" "$2" "$3"; }
+# Applies the batch of edits on stdin to an agenda, writing the result to a path only when it lints;
+# prints what the batch changed.
+apply() {
+  local from=$1 to=$2 refusal=$3
+  work
+  cat >"$WORK/edits"
+  SUMMARY=$WORK/summary apply_edits "$from" "$WORK/edits" >"$WORK/agenda"
+  lint "$WORK/agenda" || fail "$refusal"
+  mv "$WORK/agenda" "$to"
+  cat "$WORK/summary"
+}
 
-# Replaces a line of the agenda's header, by its number.
-set_header_line() { LINE=$1 TEXT=$2 awk 'NR == ENVIRON["LINE"] { print ENVIRON["TEXT"]; next } 1'; }
+edit() {
+  local f; f=$(need_current)
+  lint "$f" || fail 'The agenda does not parse, so it takes no edits.'
+  apply "$f" "$f" 'The edits would break the agenda, so nothing was written.'
+}
 
+# Pushes a new agenda, made by the batch of edits on stdin from a blank one: they give it a title, goal
+# and summary, and may add its topics.
 new() {
-  local slug=$1 title=$2 goal=$3 summary=$4 n
+  local slug=$1 n
   [[ $slug =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail "A slug is lowercase words joined by dashes, not '$slug'."
   n=$(( $(number "$(current)" 2>/dev/null || echo 0) + 1 ))
-  mkdir -p "$AGENDAS"
-  printf '# %s\n\nCreated: %s\nGoal: %s\n%s\n' "$title" "${AGENDA_TODAY:-$(date +%F)}" "$goal" "$summary" >"$AGENDAS/.new"
-  lint "$AGENDAS/.new" || { rm "$AGENDAS/.new"; fail 'The agenda would not parse, so nothing was written.'; }
-  mv "$AGENDAS/.new" "$AGENDAS/$n-$slug.md"
+  work
+  printf '# \n\nCreated: %s\nGoal: \n\n' "${AGENDA_TODAY:-$(date +%F)}" >"$WORK/blank"
+  apply "$WORK/blank" "$AGENDAS/$n-$slug.md" 'The agenda would not parse, so nothing was written.' >/dev/null
   echo "Created $n-$slug.md."
+  echo; show
 }
 
 help() {
   cat <<'EOF'
 ## agenda
 
-Run it anywhere in the project: in a git repository, from any subdirectory or worktree; outside one, from the project's directory. With no command, it shows the index.
-
-### Reading
-
-| Command | What it prints |
-|---|---|
-| `show` | the goal, critical path and index, then the open questions (not in a terminal) |
-| `<n>` | topic n, whole |
-| `questions` | each topic's open questions, under its number and title |
-| `list` | every agenda in the stack, newest first, with its open count, critical path and summary |
-| `meta` | the file of every agenda in the stack, newest first, with its topic count |
-| `lint` | whether the agenda parses |
-| `update` | lints the agenda, then shows it |
-| `help` | this help |
-
-### Writing
-
-Text goes in single quotes; items are numbered from 1; each write must lint before it lands.
+Run it anywhere in the project: in a git repository, from any subdirectory or worktree; outside one, from the project's directory.
 
 | Command | What it does |
 |---|---|
-| `new <slug> <title> <goal> <summary>` | pushes a new agenda |
-| `add-topic <title> yes\|no` | adds a topic, open, to the end; yes puts it on the critical path |
-| `status <n> <status>` | sets topic n's status: open, will plan, planned, dropped, will implement or implemented |
-| `critical <n> yes\|no` | puts topic n on the critical path, or takes it off |
-| `depends <n> <topics>` | the topics topic n depends on, or none |
-| `retitle <n> <title>` | renames topic n |
-| `<n> delete` | deletes topic n; the topics after it move up one number, and Depends on lists follow |
-| `add <n> context\|agreed\|questions <text>` | adds an item at the end of a section |
-| `set <n> context\|agreed\|questions <k> <text>` | replaces item k of a section |
-| `remove <n> context\|agreed\|questions <k>` | removes item k of a section |
-| `goal <text>` | replaces the agenda's goal |
-| `summary <text>` | replaces the agenda's summary |
-| `close` | deletes the current agenda, then shows the one beneath it; refused, listing them, while any topic is open, will plan or will implement |
-| `force-close` | deletes the current agenda whatever its topics' status, then shows the one beneath it |
+| `agenda` | shows the goal, critical path and index, then the open questions (not in a terminal) |
+| `<n>... [c\|a\|q]` | shows topics, their items numbered as edits name them; with c, a or q, only Context, Agreed or Open Questions |
+| `list` | lists every agenda in the stack, newest first, with its open count, critical path, summary and file |
+| `edit` | applies the edits on stdin, one per line, below |
+| `new <slug>` | pushes a new agenda, made by the edits on stdin: title, goal and summary, and any topics |
+| `close [force]` | deletes the current agenda, then shows the one beneath it; refused, listing them, while any topic is open, will plan or will implement, unless forced |
+| `help` | this help |
+
+### Edits
+
+Send them on stdin, as `agenda edit <<'EOF'`, one per line, so text needs no quoting. Every number names the agenda as it was before the batch, so edits never renumber each other; a topic added by `+` takes the next number after the last. The batch lands whole, once it lints, or not at all.
+
+| Edit | What it does |
+|---|---|
+| `title <text>`, `goal <text>`, `summary <text>` | replaces the agenda's title, goal or summary |
+| `+ <title>` | adds a topic: open, off the critical path, depending on none |
+| `<n>[,<m>...] status <status>` | open, will plan, planned, dropped, will implement or implemented |
+| `<n>[,<m>...] critical yes\|no` | puts topics on the critical path, or takes them off |
+| `<n>[,<m>...] depends <topics>\|none` | the topics they depend on |
+| `<n> title <text>` | renames topic n |
+| `<n> delete` | deletes topic n; the topics after it move up, and Depends on lists follow |
+| `<n>.c + <text>` | adds an item at the end of a section: c, a or q |
+| `<n>.q2 = <text>` | replaces an item |
+| `<n>.q2 -` | removes an item |
+| `<n>.q2 > <m>.a [<text>]` | moves an item to the end of a section, reworded when text is given |
 EOF
 }
 
 # A command's row of the help, when it was given the wrong arguments: its syntax, with the table's escaped bars unescaped.
-usage() { fail "Usage: agenda $(help | rg -o -N "^\| \`($1(?: [^\`]*)?)\` \|" -r '$1' | sed 's/\\|/|/g')"; }
-section() { [[ -n $(heading "$1") ]] || fail "A section is context, agreed or questions, not '$1'."; }
+usage() { fail "Usage: agenda $(help | rg -o -N -m1 "^\| \`($1(?: [^\`]*)?)\` \|" -r '$1' | sed 's/\\|/|/g')"; }
 
 main() {
-  case ${1:-show} in
-    +([0-9]))
-      case ${2-} in
-        '') topic "$1" ;;
-        delete) (($# == 2)) || usage '<n> delete'; delete "$1" ;;
-        *) usage '<n> delete' ;;
+  case ${1-} in
+    '') show ;;
+    +([0-9])) topics "$@" ;;
+    list) (($# == 1)) || usage list; list ;;
+    edit) (($# == 1)) || usage edit; edit ;;
+    new) (($# == 2)) || usage new; new "$2" ;;
+    close)
+      case $# in
+        1) close ;;
+        2) [[ $2 == force ]] || usage close; force_close ;;
+        *) usage close ;;
       esac ;;
-    list) list ;;
-    meta) meta ;;
-    questions) open_questions ;;
     help) help ;;
-    update) f=$(need_current); lint "$f"; show ;;
-    close) close ;;
-    force-close) force_close ;;
-    lint) f=$(need_current); lint "$f" && echo 'The agenda parses.' ;;
-    new)
-      (($# == 5)) || usage new
-      new "$2" "$3" "$4" "$5" ;;
-    add-topic)
-      (($# == 3)) || usage add-topic
-      f=$(need_current); n=$(( $(rg -c '^## \d+\. ' "$f" || echo 0) + 1 ))
-      write add_topic "$n" "$2" "$3"; topic "$n" ;;
-    status|critical|depends)
-      (($# == 3)) || usage "$1"
-      OP=line TOPIC=$2 PREFIX=$(field "$1") TEXT=$(field "$1")$3 write edit_topic; topic "$2" ;;
-    retitle)
-      (($# == 3)) || usage retitle
-      OP=line TOPIC=$2 PREFIX="## $2. " TEXT="## $2. $3" write edit_topic; topic "$2" ;;
-    add)
-      (($# == 4)) || usage add
-      section "$3"; OP=add TOPIC=$2 HEADING=$(heading "$3") TEXT=$4 write edit_topic; topic "$2" ;;
-    set)
-      (($# == 5)) || usage set
-      section "$3"; OP=set TOPIC=$2 HEADING=$(heading "$3") K=$4 TEXT=$5 write edit_topic; topic "$2" ;;
-    remove)
-      (($# == 4)) || usage remove
-      section "$3"; OP=remove TOPIC=$2 HEADING=$(heading "$3") K=$4 write edit_topic; topic "$2" ;;
-    goal)
-      (($# == 2)) || usage goal
-      write set_header_line 4 "Goal: $2"; head -5 "$(need_current)" ;;
-    summary)
-      (($# == 2)) || usage summary
-      write set_header_line 5 "$2"; head -5 "$(need_current)" ;;
-    *) show ;;
+    *) fail "agenda has no command '$1'; agenda help lists them." ;;
   esac
 }
 

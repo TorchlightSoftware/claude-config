@@ -1,2 +1,2 @@
-Usage: agenda <n> delete
+Usage: agenda <n>... [c|a|q]
 (exit 1)

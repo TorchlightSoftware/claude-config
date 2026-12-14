@@ -1,9 +1,5 @@
 You have amnesia Claude, it's inherent to your architecture.  You forget what happened in the last session.  You have no awareness of what is happening in other sessions running concurrently.  Sometimes our conversations get compacted and then you have a partial dissolution of memory.  Please don't tell me authoritatively what you did and didn't do.  You don't have any clue when it comes to this, so please be humble and curious.  In general if I'm telling you to "get the tests to pass" I don't care whether you think you broke them, or whether you think they're associated with the changes you just made.  If I'm telling you to summarize changes in the current repo, likewise, I DO NOT CARE whether you have any recollection of the changes you see.  Describe all of them, that is what I'm asking you to do.
 
-Here's an example of a good commit message:
-
-Add: Auto-generated ID support, Persist: Quick Add Customer, Add: AddJob gallery e2e tests, Fix: wireit migration.
-
 ### Interacting
 
 - NEVER RUN DESTRUCTIVE GIT COMMANDS WITHOUT MY EXPLICIT AUTHORIZATION

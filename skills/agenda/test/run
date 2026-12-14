@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs every case in test/cases/<name>/, each in a project and home of its own:
 #   args    agenda's arguments, one per line
+#   stdin   what agenda reads on stdin, the edits of edit and new (none: nothing)
 #   tty     present: agenda runs in a pseudo-terminal 100 columns wide, as in a person's shell
 #   stack   the fixtures the stack starts with, one per line (none: empty)
 #   out     what agenda prints, stdout and stderr; "(exit n)" ends it when it fails
@@ -40,7 +41,8 @@ for case in "$here"/cases/*/; do
   run=("$here/../agenda" "${args[@]}")
   [[ -f $case/tty ]] && run=(script -qec "stty cols 100 rows 40; $(printf '%q ' "${run[@]}")" /dev/null)
 
-  out=$(cd "$cwd" && HOME=$tmp/home PATH=$here/bin:$PATH AGENDA_TODAY=2026-01-01 "${run[@]}" 2>&1 | tr -d '\r')
+  input=/dev/null; [[ -f $case/stdin ]] && input=$case/stdin
+  out=$(cd "$cwd" && HOME=$tmp/home PATH=$here/bin:$PATH AGENDA_TODAY=2026-01-01 "${run[@]}" <"$input" 2>&1 | tr -d '\r')
   status=$?
   ((status)) && out+=$'\n'"(exit $status)"
   out=${out//$agendas/<agendas>}

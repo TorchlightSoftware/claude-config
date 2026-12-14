@@ -1,0 +1,3 @@
+The header is not a title, a blank line, "Created: <date>", "Goal: <goal>" and a summary.
+The agenda would not parse, so nothing was written.
+(exit 1)
