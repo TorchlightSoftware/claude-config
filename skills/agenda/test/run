@@ -62,4 +62,13 @@ for case in "$here"/cases/*/; do
   rm -rf "$tmp"
 done
 
+# Claude Code pastes a skill's arguments into its !`...` lines as plain text
+# before a shell runs them, so one quote in an argument ("isn't") breaks the
+# line: none of them may name an argument.
+if grep -nE '!`[^`]*\$(ARGUMENTS|\{?[0-9])' "$here/../SKILL.md"; then
+  echo "FAILED skill-shell-lines-take-no-arguments"; failed=1
+else
+  echo "ok skill-shell-lines-take-no-arguments"
+fi
+
 exit $failed

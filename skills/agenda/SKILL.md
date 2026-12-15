@@ -9,9 +9,9 @@ DO NOT CHANGE THE CODE. The one change to the repository you may make is writing
 
 /agenda $ARGUMENTS
 
-What the agenda script printed as this command started:
+The current agenda, as the script printed it when this command started:
 
-!`case "$0" in [0-9]*) ${CLAUDE_SKILL_DIR}/agenda $0 ;; list) ${CLAUDE_SKILL_DIR}/agenda list ;; close) ${CLAUDE_SKILL_DIR}/agenda close $1 ;; *) ${CLAUDE_SKILL_DIR}/agenda ;; esac 2>&1 || true`
+!`${CLAUDE_SKILL_DIR}/agenda 2>&1 || true`
 
 Agendas are a stack of markdown files beside your memory for this project (~/.claude/projects/<project>/agendas/<n>-<slug>.md); the highest n is the current agenda. When an agenda closes its file is deleted, so the one beneath it becomes current again.
 
@@ -44,12 +44,12 @@ Read before you write: a topic, or one of its sections, prints each item with th
 - No command, or after we resolve a topic and need to look for the next: relay the goal, the critical path and the table exactly as the script printed them; its status markers are the status colors. You see every open question; present only 1-3 of them, chosen as below, each under its topic's number and title as the script prints them, and say how many others remain.
 - `new`: make a new agenda from the current conversation with one `new <slug>` call: its title, goal and summary, its topics and their items, as edits on stdin. Ask what the goal is if it isn't clear. Split the discussion into topics, record what's agreed and what's open, and reply with the index and the topic you recommend first, with a one-line reason. If another agenda is now beneath it, end with a one-line summary of that agenda.
 - `update`: write the result of our discussion as one `edit` batch.  Perform the modifications within the current agenda.  Do not create a new agenda or close the current one.  Then write the planning documents for every topic at will plan, as below.
-- `list`: relay the list the script printed.
+- `list`: run `agenda list`, and relay the list it printed.
 - `<n> delete`: delete topic n with the edit `<n> delete`, then relay what it printed. The topics after it now have new numbers.
-- `<n>`: discuss only topic n of the current agenda, by the /discuss rules. When something is decided, update the agenda, and propose the next topic.
+- `<n>`: read topic n with `agenda <n>`, then discuss only it, by the /discuss rules. When something is decided, update the agenda, and propose the next topic.
 - `next` or `proceed`: first write the planning documents for every topic at will plan, as below; then choose the next topic as below, and proceed as though it was chosen with `<n>`.
-- `close`: when the script closed the agenda, relay what it printed: the agenda beneath it is now the current one. When it refused, listing topics that are open, will plan or will implement, list them and confirm before closing; then run `close force`, and relay what it printed.
-- `close force`: the script has already closed it; relay what it printed.
+- `close`: run `agenda close`. When it closed the agenda, relay what it printed: the agenda beneath it is now the current one. When it refused, listing topics that are open, will plan or will implement, list them and confirm before closing; then run `agenda close force`, and relay what it printed.
+- `close force`: run `agenda close force`, and relay what it printed.
 
 Choose what to discuss for the goal: open topics on the critical path first, and among them those other topics depend on. Topics off the critical path can wait; say so rather than raising them.
 
